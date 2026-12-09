@@ -3,10 +3,13 @@
 // slots, and reports window.__simulationCheck.
 // Usage: node tests/browser/simulation.mjs
 // Exit codes: 0 pass, 1 failure (check failed, console errors or timeout).
-import { launchWebGpuBrowser } from './launch.mjs';
+import { adapterTimeoutFor, launchWebGpuBrowser } from './launch.mjs';
 import { startServer } from './server.mjs';
 
-const CHECK_TIMEOUT_MILLISECONDS = 60_000;
+// The page runs the whole check (300 frames, the grow and seven more cases) before it reports. On the
+// software adapter in CI (8 diagnostic runs of this page) it took 32.7 to 54.6 s, and one earlier run
+// passed 60 s and timed out, so the fallback timeout is 3 times the 60 s of a real GPU (180 s).
+const CHECK_TIMEOUT_MILLISECONDS = adapterTimeoutFor(60_000);
 const EXIT_OK = 0;
 const EXIT_FAILURE = 1;
 
