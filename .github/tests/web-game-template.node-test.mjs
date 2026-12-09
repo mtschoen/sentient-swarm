@@ -4,13 +4,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  annotation,
+  canonicalReference,
+  canonicalRepository,
+  classifyDrift,
   findDrift,
   gitHubReader,
   localReader,
   manifestPath,
+  parseArguments,
   parseManifest,
   readCanonicalSet,
   writeCanonicalFiles,
@@ -19,7 +24,7 @@ import {
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function manifestText(files = [manifestPath, '.github/scripts/a.sh']) {
-  return JSON.stringify({ canonicalRepository: 'owner/game', canonicalReference: 'main', files });
+  return JSON.stringify({ canonicalRepository, canonicalReference, files });
 }
 
 function memoryReader(files) {
@@ -47,24 +52,23 @@ test('the manifest rejects unsafe paths and must list itself', () => {
     assert.throws(() => parseManifest(manifestText([manifestPath, bad])), bad);
   }
   assert.throws(() => parseManifest(manifestText(['.github/scripts/a.sh'])));
-  assert.throws(() =>
-    parseManifest(
-      JSON.stringify({
-        canonicalRepository: 'no-slash',
-        canonicalReference: 'main',
-        files: [manifestPath],
-      }),
-    ),
-  );
-  assert.throws(() =>
-    parseManifest(
-      JSON.stringify({
-        canonicalRepository: 'owner/game',
-        canonicalReference: '../x',
-        files: [manifestPath],
-      }),
-    ),
-  );
+});
+
+test('a manifest naming another canonical repository or branch fails instead of skipping', () => {
+  // A consumer pull request could otherwise name itself canonical and pass trivially.
+  for (const [repository, reference] of [
+    ['mtschoen/polyphase', canonicalReference],
+    [canonicalRepository, 'feature'],
+  ]) {
+    const text = JSON.stringify({
+      canonicalRepository: repository,
+      canonicalReference: reference,
+      files: [manifestPath],
+    });
+    assert.throws(() => parseManifest(text), /canonical copy is fixed/);
+  }
+  assert.equal(canonicalRepository, 'mtschoen/sentient-swarm');
+  assert.equal(canonicalReference, 'main');
 });
 
 test('drift reports missing and different files, ignoring CRLF line endings', async () => {
@@ -79,10 +83,14 @@ test('drift reports missing and different files, ignoring CRLF line endings', as
     [manifestPath]: manifestText([manifestPath, '.github/scripts/a.sh', 'docs/b.md']).concat('\n'),
     '.github/scripts/a.sh': 'echo one\r\n',
   });
-  assert.deepEqual(await findDrift({ canonicalFiles, readLocal: local }), [
-    { path: manifestPath, reason: 'different' },
-    { path: 'docs/b.md', reason: 'missing' },
-  ]);
+  const drift = await findDrift({ canonicalFiles, readLocal: local });
+  assert.deepEqual(
+    drift.map(({ path, reason }) => ({ path, reason })),
+    [
+      { path: manifestPath, reason: 'different' },
+      { path: 'docs/b.md', reason: 'missing' },
+    ],
+  );
 });
 
 test('a file listed upstream but absent there fails loudly instead of passing', async () => {
@@ -143,4 +151,108 @@ test('the GitHub reader asks the contents API for raw content at the reference',
     },
   });
   assert.equal(await anonymous('docs/b.md'), '');
+});
+
+test('on a pull request only files the change moved away from the canonical copy fail', async () => {
+  const canonicalFiles = new Map([
+    ['a/edited.sh', 'canonical\n'],
+    ['a/behind.sh', 'canonical\n'],
+    ['a/deleted.sh', 'canonical\n'],
+    ['a/added-upstream.sh', 'canonical\n'],
+    ['a/added-here.sh', 'canonical\n'],
+    ['a/crlf-only.sh', 'canonical\n'],
+  ]);
+  const local = memoryReader({
+    'a/edited.sh': 'edited by the pull request\n',
+    'a/behind.sh': 'old template\n',
+    'a/added-here.sh': 'added by the pull request\n',
+    'a/crlf-only.sh': 'old template\r\n',
+  });
+  const base = memoryReader({
+    'a/edited.sh': 'old template\n',
+    'a/behind.sh': 'old template\n',
+    'a/deleted.sh': 'old template\n',
+    'a/crlf-only.sh': 'old template\n',
+  });
+  const drift = await findDrift({ canonicalFiles, readLocal: local });
+  const classified = await classifyDrift({ drift, readBase: base });
+  assert.deepEqual(Object.fromEntries(classified.map((item) => [item.path, item.severity])), {
+    'a/edited.sh': 'error',
+    'a/behind.sh': 'warning',
+    'a/deleted.sh': 'error',
+    'a/added-upstream.sh': 'warning',
+    'a/added-here.sh': 'error',
+    'a/crlf-only.sh': 'warning',
+  });
+  assert.match(annotation(classified[0]), /^::error file=a\/edited\.sh::/);
+  assert.match(
+    annotation(classified[1]),
+    /^::warning file=a\/behind\.sh::Template update available/,
+  );
+  assert.ok(annotation(classified[1]).includes('node .github/scripts/web-game-template.mjs sync'));
+});
+
+test('without a base revision (a push) every drifted file is a warning', async () => {
+  const canonicalFiles = new Map([['a/edited.sh', 'canonical\n']]);
+  const drift = await findDrift({ canonicalFiles, readLocal: memoryReader({}) });
+  const classified = await classifyDrift({ drift, readBase: null });
+  assert.deepEqual(
+    classified.map((item) => item.severity),
+    ['warning'],
+  );
+});
+
+test('the GitHub reader retries server and network errors with backoff, never client errors', async () => {
+  const delays = [];
+  const sleep = async (milliseconds) => delays.push(milliseconds);
+  const sequence = (items) => {
+    let calls = 0;
+    const fetchImplementation = async () => {
+      const next = items[calls];
+      calls += 1;
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    return { fetchImplementation, calls: () => calls };
+  };
+  const ok = { status: 200, ok: true, text: async () => 'content' };
+  const flaky = sequence([new Error('socket hang up'), { status: 502, ok: false }, ok]);
+  const read = gitHubReader({ repository: 'owner/game', reference: 'main', sleep, ...flaky });
+  assert.equal(await read('docs/b.md'), 'content');
+  assert.equal(flaky.calls(), 3);
+  assert.deepEqual(delays, [1000, 2000]);
+
+  const down = sequence([
+    { status: 503, ok: false },
+    { status: 503, ok: false },
+    { status: 503, ok: false },
+    ok,
+  ]);
+  await assert.rejects(
+    gitHubReader({ repository: 'owner/game', reference: 'main', sleep, ...down })('x/y'),
+    /HTTP 503/,
+  );
+  assert.equal(down.calls(), 3);
+
+  const offline = sequence([new Error('a'), new Error('b'), new Error('c')]);
+  await assert.rejects(
+    gitHubReader({ repository: 'owner/game', reference: 'main', sleep, ...offline })('x/y'),
+    /failed: c/,
+  );
+
+  const forbidden = sequence([{ status: 403, ok: false }, ok]);
+  await assert.rejects(
+    gitHubReader({ repository: 'owner/game', reference: 'main', sleep, ...forbidden })('x/y'),
+    /HTTP 403/,
+  );
+  assert.equal(forbidden.calls(), 1);
+});
+
+test('--from needs a value, and paths resolve against the working directory', () => {
+  assert.throws(() => parseArguments(['sync', '--from'], '/work'), /--from needs a directory/);
+  assert.throws(() => parseArguments(['sync', '--from', '--other'], '/work'), /--from needs/);
+  const options = parseArguments(['sync', '--from', 'canonical', 'game'], '/work');
+  assert.equal(options.from, resolve('/work', 'canonical'));
+  assert.equal(options.target, resolve('/work', 'game'));
+  assert.equal(parseArguments(['check'], '/work').target, '/work');
 });

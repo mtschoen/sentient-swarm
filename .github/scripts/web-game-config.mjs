@@ -10,6 +10,8 @@ export const configurationPath = '.github/web-game.json';
 
 const scriptNamePattern = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
 const nodeVersionPattern = /^\d+(\.\d+){0,2}$/;
+// process.getBuiltinModule (preview-path.cjs) and the `node --test` glob need Node 22.
+const minimumNodeMajor = 22;
 // Relative path segments that cannot start with a dot, so neither ".." nor a hidden directory.
 const outputDirectoryPattern = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/;
 const basePathModes = ['environment', 'argument'];
@@ -54,8 +56,14 @@ export function parseWebGameConfiguration(text) {
     // null or absent turns the step off; an empty string is rejected as a likely mistake.
     scripts[name] = value == null ? '' : requireMatch(value, scriptNamePattern, `scripts.${name}`);
   }
+  const nodeVersion = requireMatch(parsed.nodeVersion, nodeVersionPattern, 'nodeVersion');
+  if (Number(nodeVersion.split('.')[0]) < minimumNodeMajor) {
+    throw new Error(
+      `nodeVersion: ${nodeVersion} is below the minimum major version ${minimumNodeMajor}.`,
+    );
+  }
   return {
-    nodeVersion: requireMatch(parsed.nodeVersion, nodeVersionPattern, 'nodeVersion'),
+    nodeVersion,
     outputDirectory: requireMatch(
       parsed.outputDirectory,
       outputDirectoryPattern,

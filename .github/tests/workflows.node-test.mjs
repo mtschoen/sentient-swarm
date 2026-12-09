@@ -102,6 +102,10 @@ test('web-game.yml runs on every push and pull request with a read-only token', 
     text.includes('node .github/scripts/web-game-template.mjs check'),
     'the drift check runs',
   );
+  assert.ok(
+    text.includes('BASE_REVISION: ${{ github.event.pull_request.base.sha }}'),
+    'the drift check can tell files a pull request edited from files already behind',
+  );
 });
 
 test('pages.yml has a literal name and an expression run-name', () => {

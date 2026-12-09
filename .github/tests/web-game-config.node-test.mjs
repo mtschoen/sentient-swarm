@@ -88,3 +88,18 @@ test('node version, base path mode, required scripts and unknown keys are valida
     '22.12',
   );
 });
+
+test('nodeVersion below major 22 is rejected, since the shared scripts need it', () => {
+  for (const tooOld of ['20', '21.7.3', '18.20']) {
+    assert.throws(
+      () => parseWebGameConfiguration(configuration({ nodeVersion: tooOld })),
+      /minimum major version 22/,
+    );
+  }
+  for (const supported of ['22', '22.0.0', '24', '100']) {
+    assert.equal(
+      parseWebGameConfiguration(configuration({ nodeVersion: supported })).nodeVersion,
+      supported,
+    );
+  }
+});

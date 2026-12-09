@@ -76,9 +76,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Fetches the canonical shared files through the contents API; the read-only job token only
-      # raises the rate limit, since the canonical repository is public. Passes trivially there.
+      # Fetches the canonical shared files through the contents API with the read-only job token;
+      # passes trivially in the canonical repository. On a pull request the base revision tells a
+      # shared file this change edited (fails) from one that was already behind (warns).
       - name: Compare shared files with the canonical repository
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BASE_REVISION: ${{ github.event.pull_request.base.sha }}
         run: node .github/scripts/web-game-template.mjs check
