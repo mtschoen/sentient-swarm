@@ -1,0 +1,147 @@
+name: Build Pages
+run-name: Build Pages (${{ github.event_name }})
+
+# Unprivileged half of the Pages pipeline. It runs pull request code with a read-only token and
+# hands the result to pages.yml (workflow_run, trusted default-branch code) as artifacts. It
+# replaces the former pull_request_target trigger, which GitHub blocks by default in public
+# repositories.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, closed]
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: 'Optional preview: PR number (4) or branch name (fix/mobile-input)'
+        type: string
+      remove:
+        description: Remove the selected preview instead of building it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    # Dispatch builds production, which must come from main. Fork pull requests are not published.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # No pull request code runs in this job; it only needs to read pull request metadata.
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      builds: ${{ steps.targets.outputs.builds }}
+      has-builds: ${{ steps.targets.outputs.has-builds }}
+    steps:
+      - name: Checkout helper scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve build targets
+        id: targets
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PREVIEW: ${{ inputs.preview }}
+          REMOVE: ${{ inputs.remove }}
+        with:
+          script: |
+            const { mkdirSync, writeFileSync } = require('node:fs');
+            const { branchPreviewPath, pullRequestPreviewPath } = require('./.github/scripts/preview-path.cjs');
+            const repository = context.repo;
+            const fullName = `${repository.owner}/${repository.repo}`;
+            const sitePath = (path) => `/${repository.repo}/${path ? `${path}/` : ''}`;
+            const builds = [];
+            // The publish workflow treats this file as untrusted and re-derives every fact it uses.
+            const metadata = { number: null, action: '', preview: '', remove: false };
+            if (context.eventName !== 'pull_request') {
+              builds.push({ name: 'production', revision: context.sha, base: sitePath('') });
+            }
+            if (context.eventName === 'pull_request') {
+              const pull = context.payload.pull_request;
+              metadata.number = pull.number;
+              metadata.action = context.payload.action;
+              if (context.payload.action !== 'closed') {
+                builds.push({ name: 'preview', revision: pull.head.sha, base: sitePath(pullRequestPreviewPath(pull.number)) });
+              }
+            } else if (context.eventName === 'workflow_dispatch') {
+              const requested = process.env.PREVIEW.trim();
+              let remove = process.env.REMOVE === 'true';
+              metadata.preview = requested;
+              if (/^\d+$/.test(requested)) {
+                const number = Number(requested);
+                const { data: pull } = await github.rest.pulls.get({ ...repository, pull_number: number });
+                if (pull.head.repo?.full_name !== fullName) {
+                  throw new Error('Only same-repository PR previews are supported.');
+                }
+                remove ||= pull.state === 'closed';
+                if (!remove) {
+                  builds.push({ name: 'preview', revision: pull.head.sha, base: sitePath(pullRequestPreviewPath(number)) });
+                }
+              } else if (requested) {
+                if (!remove) {
+                  const branch = await github.rest.repos.getBranch({ ...repository, branch: requested });
+                  builds.push({ name: 'preview', revision: branch.data.commit.sha, base: sitePath(branchPreviewPath(requested)) });
+                }
+              } else if (remove) {
+                throw new Error('Select a PR number or branch to remove.');
+              }
+              metadata.remove = remove;
+            }
+            mkdirSync('pages-metadata', { recursive: true });
+            writeFileSync('pages-metadata/metadata.json', JSON.stringify(metadata));
+            core.setOutput('builds', JSON.stringify(builds));
+            core.setOutput('has-builds', String(builds.length > 0));
+      - name: Upload metadata
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pages-metadata
+          path: pages-metadata
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: resolve
+    # A closed pull request or a removal has nothing to build; the publish workflow still runs.
+    if: needs.resolve.outputs.has-builds == 'true'
+    runs-on: ubuntu-latest
+    # PR code runs only here: no write token, secrets, persisted credentials or cache.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.builds) }}
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - name: Build for the destination path
+        env:
+          PAGES_BASE: ${{ matrix.base }}
+          SOURCE_REVISION: ${{ matrix.revision }}
+        run: |
+          npm run build
+          printf '{"revision":"%s"}\n' "$SOURCE_REVISION" > dist/deployed-version.json
+      - name: Upload static build
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: site-${{ matrix.name }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 7

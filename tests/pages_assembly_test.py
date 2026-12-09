@@ -115,6 +115,41 @@ class PagesAssemblyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.root / "protected/index.html").read_text(), "keep me")
 
+    def test_pull_request_run_without_production_retains_published_production(self):
+        self.stored_site()
+        shutil.rmtree(self.root / "incoming/site-production")
+        self.write("incoming/site-preview/index.html", "preview content")
+        result = self.assemble("pr-preview/pr-7")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "site/index.html").read_text(), "old-root")
+        self.assertEqual((self.root / "site/assets/obsolete.js").read_text(), "obsolete asset")
+        self.assertEqual(
+            (self.root / "site/pr-preview/pr-7/index.html").read_text(), "preview content"
+        )
+        self.assert_other_previews_preserved()
+
+    def test_removal_without_production_retains_published_production(self):
+        self.stored_site()
+        shutil.rmtree(self.root / "incoming/site-production")
+        result = self.assemble("pr-preview/pr-4", remove=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "site/index.html").read_text(), "old-root")
+        self.assertFalse((self.root / "site/pr-preview/pr-4").exists())
+
+    def test_no_production_and_no_published_site_fails(self):
+        shutil.rmtree(self.root / "incoming/site-production")
+        self.write("incoming/site-preview/index.html", "preview content")
+        self.assertNotEqual(self.assemble("pr-preview/pr-7").returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "symbolic links need privileges on Windows")
+    def test_symbolic_link_in_artifact_is_refused(self):
+        self.stored_site()
+        self.write("incoming/site-preview/index.html", "preview content")
+        os.symlink("/etc/passwd", self.root / "incoming/site-preview/leak")
+        result = self.assemble("pr-preview/pr-7")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "site").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
