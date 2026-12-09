@@ -7,7 +7,7 @@
 //     canonical checkout with --from, otherwise from GitHub.
 // Only the GitHub reader touches the network; tests pass their own readers.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -112,18 +112,28 @@ export function writeCanonicalFiles({ canonicalFiles, target }) {
   }
 }
 
+// Both copies go under one scratch directory as local/<path> and canonical/<path>, so the diff
+// headers name the shared file instead of two long temporary paths.
 function showDiff({ drift, canonicalFiles, root }) {
-  const canonicalDirectory = mkdtempSync(join(tmpdir(), 'web-game-template-'));
-  for (const { path, reason } of drift) {
-    console.log(`::error file=${path}::${path} is ${reason} compared with the canonical copy.`);
-    const canonicalCopy = join(canonicalDirectory, path);
-    mkdirSync(dirname(canonicalCopy), { recursive: true });
-    writeFileSync(canonicalCopy, normalizeLineEndings(canonicalFiles.get(path)));
-    const localCopy = reason === 'missing' ? '/dev/null' : join(root, path);
-    // Read as: changes that would turn this repository's copy into the canonical one.
-    spawnSync('git', ['diff', '--no-index', '--no-color', '--', localCopy, canonicalCopy], {
-      stdio: 'inherit',
-    });
+  const scratch = mkdtempSync(join(tmpdir(), 'web-game-template-'));
+  try {
+    for (const { path, reason } of drift) {
+      console.log(`::error file=${path}::${path} is ${reason} compared with the canonical copy.`);
+      const copies = { canonical: canonicalFiles.get(path) };
+      if (reason !== 'missing') copies.local = readFileSync(join(root, path), 'utf8');
+      for (const [side, text] of Object.entries(copies)) {
+        mkdirSync(dirname(join(scratch, side, path)), { recursive: true });
+        writeFileSync(join(scratch, side, path), normalizeLineEndings(text));
+      }
+      const localSide = reason === 'missing' ? '/dev/null' : `local/${path}`;
+      // Read as: changes that would turn this repository's copy into the canonical one.
+      spawnSync('git', ['diff', '--no-index', '--no-color', '--', localSide, `canonical/${path}`], {
+        cwd: scratch,
+        stdio: 'inherit',
+      });
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
