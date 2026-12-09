@@ -88,6 +88,16 @@ test('pages.yml checks the build file, the main tip for dispatch and push, and s
   assert.ok(text.includes('outputs.prune.push('), 'closed pull request previews are pruned on production publishes');
 });
 
+test('pages.yml falls back to the metadata number as a lookup key only, verified against the API', () => {
+  const text = readFileSync(join(workflowDirectory, 'pages.yml'), 'utf8');
+  const fallback = text.indexOf('candidates.length === 0 && Number.isSafeInteger(metadata.number)');
+  assert.ok(fallback !== -1, 'a closed pull request needs the metadata lookup fallback');
+  const verification = text.slice(fallback, text.indexOf('candidates = [named]'));
+  for (const check of ['named.head.sha === run.head_sha', 'named.head.ref === run.head_branch', "named.base.ref === 'main'", 'named.head.repo?.full_name === fullName']) {
+    assert.ok(verification.includes(check), check);
+  }
+});
+
 test('every apt-get install refreshes the package index first on the same line', () => {
   let count = 0;
   for (const name of workflowNames) {
