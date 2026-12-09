@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { webGpuFlagsFor, fallbackAdapterInitScript } from './launch.mjs';
+import { webGpuFlagsFor, fallbackAdapterInitScript, adapterTimeoutFor, FALLBACK_TIMEOUT_FACTOR } from './launch.mjs';
 
 const WIN32_EXPECTED = [
   '--headless=new',
@@ -54,4 +54,10 @@ test('the fallback init script exists only with WEBGPU_ADAPTER=fallback', () => 
   const script = fallbackAdapterInitScript({ WEBGPU_ADAPTER: 'fallback' });
   assert.match(script, /forceFallbackAdapter: true/);
   assert.match(script, /requestAdapter/);
+});
+
+test('adapterTimeoutFor scales a timeout only on the software adapter', () => {
+  assert.equal(adapterTimeoutFor(60_000, {}), 60_000);
+  assert.equal(adapterTimeoutFor(60_000, { WEBGPU_ADAPTER: 'hardware' }), 60_000);
+  assert.equal(adapterTimeoutFor(60_000, { WEBGPU_ADAPTER: 'fallback' }), 60_000 * FALLBACK_TIMEOUT_FACTOR);
 });

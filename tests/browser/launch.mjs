@@ -40,6 +40,15 @@ export function fallbackAdapterInitScript(environment = process.env) {
 })();`;
 }
 
+// The software adapter (WEBGPU_ADAPTER=fallback, SwiftShader on a CPU-only hosted runner) runs a
+// GPU page check several times slower than a real GPU, and the hosted runners vary by about 1.7x
+// between jobs. Scales a check's real-GPU timeout so the wait is honest about the adapter.
+export const FALLBACK_TIMEOUT_FACTOR = 3;
+
+export function adapterTimeoutFor(hardwareMilliseconds, environment = process.env) {
+  return environment.WEBGPU_ADAPTER === 'fallback' ? hardwareMilliseconds * FALLBACK_TIMEOUT_FACTOR : hardwareMilliseconds;
+}
+
 function isWebGpuError(text) {
   const lowered = text.toLowerCase();
   return lowered.includes('webgpu') && lowered.includes('error');
