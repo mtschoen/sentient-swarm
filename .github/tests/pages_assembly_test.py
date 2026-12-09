@@ -1,12 +1,11 @@
 """Exercise the production Pages assembly script with real rsync."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/assemble-pages.sh"
 FIXED_TIMESTAMP = 1577836800
