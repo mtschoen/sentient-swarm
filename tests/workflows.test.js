@@ -51,6 +51,43 @@ test('pages.yml has a literal name and an expression run-name', () => {
   assert.equal(pagesLines[1], 'run-name: Publish ${{ github.event.repository.name }}');
 });
 
+test('no workflow uses pull_request_target, which GitHub blocks by default in public repositories', () => {
+  for (const name of workflowNames) {
+    assert.ok(!lines(name).some((line) => /^\s*pull_request_target:/.test(line)), name);
+  }
+});
+
+test('pages-build.yml runs pull request code with a read-only token and no write permission', () => {
+  const text = readFileSync(join(workflowDirectory, 'pages-build.yml'), 'utf8');
+  assert.equal(lines('pages-build.yml')[0], 'name: Build Pages');
+  assert.ok(text.includes('  pull_request:'));
+  assert.ok(!/(contents|pages|id-token|actions): write/.test(text));
+  assert.ok(text.includes('persist-credentials: false'));
+});
+
+test('pages.yml publishes only from workflow_run of Build Pages and never checks out the run head', () => {
+  const text = readFileSync(join(workflowDirectory, 'pages.yml'), 'utf8');
+  assert.ok(text.includes('  workflow_run:'));
+  assert.ok(text.includes('workflows: [Build Pages]'));
+  assert.ok(!text.includes('head_sha }}'), 'a privileged job must not check out or run the triggering head');
+  assert.ok(!text.includes('npm '), 'a privileged job must not run package scripts');
+});
+
+test('pages.yml checks the build file, the main tip for dispatch and push, and skips forks', () => {
+  const text = readFileSync(join(workflowDirectory, 'pages.yml'), 'utf8');
+  const productionBranch = text.indexOf("run.event === 'push' || run.event === 'workflow_dispatch'");
+  const headShaCheck = text.indexOf('main.data.commit.sha !== run.head_sha');
+  const dispatchHandling = text.indexOf("if (run.event === 'workflow_dispatch') {");
+  assert.ok(productionBranch !== -1 && headShaCheck > productionBranch, 'push and dispatch share the main sha check');
+  assert.ok(dispatchHandling > headShaCheck, 'dispatch preview handling comes after the main sha check');
+  assert.ok(text.includes('pages-build\\.yml'), 'the triggering workflow file is verified');
+  assert.ok(text.includes("candidate.base?.ref === 'main'"), 'the pull request is chosen from main-targeting associations');
+  assert.ok(text.includes("pull.base.ref !== 'main'"));
+  assert.ok(text.includes("return skip('Fork runs are never published.')"));
+  assert.ok(text.includes('github.event.workflow_run.head_repository.full_name == github.repository'));
+  assert.ok(text.includes('outputs.prune.push('), 'closed pull request previews are pruned on production publishes');
+});
+
 test('every apt-get install refreshes the package index first on the same line', () => {
   let count = 0;
   for (const name of workflowNames) {
