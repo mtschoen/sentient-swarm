@@ -21,7 +21,10 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.event.workflow_run.conclusion == 'success'
+    # Fork runs are skipped here so they never show as failed publishes in the Pages queue.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -33,6 +36,7 @@ jobs:
       preview-path: ${{ steps.targets.outputs.preview-path }}
       remove: ${{ steps.targets.outputs.remove }}
       download-preview: ${{ steps.targets.outputs.download-preview }}
+      prune-paths: ${{ steps.targets.outputs.prune-paths }}
       stored: ${{ steps.targets.outputs.stored }}
     steps:
       - name: Checkout trusted default branch
@@ -56,7 +60,7 @@ jobs:
             const repository = context.repo;
             const fullName = `${repository.owner}/${repository.repo}`;
             const run = context.payload.workflow_run;
-            const outputs = { skip: false, production: false, previewPath: '', remove: false, downloadPreview: false };
+            const outputs = { skip: false, production: false, previewPath: '', remove: false, downloadPreview: false, prune: [] };
             const finish = async () => {
               let stored = false;
               try {
@@ -70,6 +74,7 @@ jobs:
               core.setOutput('preview-path', outputs.previewPath);
               core.setOutput('remove', String(outputs.remove));
               core.setOutput('download-preview', String(outputs.downloadPreview));
+              core.setOutput('prune-paths', outputs.prune.join(' '));
               core.setOutput('stored', String(stored));
             };
             const skip = async (reason) => {
@@ -77,66 +82,96 @@ jobs:
               outputs.skip = true;
               outputs.production = false;
               outputs.previewPath = '';
+              outputs.prune = [];
               await finish();
             };
 
             if (run.head_repository?.full_name !== fullName) {
-              throw new Error('Refusing a Build Pages run from another repository.');
+              return skip('Fork runs are never published.');
+            }
+            // A pull request can add its own workflow named "Build Pages"; only the real file counts.
+            if (!/^\.github\/workflows\/pages-build\.yml(@.*)?$/.test(run.path ?? '')) {
+              throw new Error(`Unexpected workflow file: ${run.path}`);
             }
             // Parse as data only. Every field is validated before use.
             const metadata = JSON.parse(readFileSync('untrusted-metadata/metadata.json', 'utf8'));
 
-            if (run.event === 'push') {
-              if (run.head_branch !== 'main') throw new Error('Push builds publish only main.');
+            if (run.event === 'push' || run.event === 'workflow_dispatch') {
+              if (run.head_branch !== 'main') throw new Error('Production builds come only from main.');
+              // The sha comparison also rejects a tag named main and a build that main has outrun, so
+              // neither a non-main nor a stale site can replace production.
               const main = await github.rest.repos.getBranch({ ...repository, branch: 'main' });
               if (main.data.commit.sha !== run.head_sha) {
-                // A newer push has its own run, so publishing this one could roll production back.
-                return skip('main has moved past this build.');
+                return skip('main is not at this build; a newer run publishes it.');
               }
               outputs.production = true;
-            } else if (run.event === 'workflow_dispatch') {
-              if (run.head_branch !== 'main') throw new Error('Manual publishes must be dispatched from main.');
-              outputs.production = true;
-              const requested = typeof metadata.preview === 'string' ? metadata.preview.trim() : '';
-              outputs.remove = metadata.remove === true;
-              if (/^\d+$/.test(requested)) {
-                const number = Number(requested);
-                const { data: pull } = await github.rest.pulls.get({ ...repository, pull_number: number });
-                if (pull.head.repo?.full_name !== fullName) {
-                  throw new Error('Only same-repository PR previews are supported.');
+              if (run.event === 'workflow_dispatch') {
+                const requested = typeof metadata.preview === 'string' ? metadata.preview.trim() : '';
+                outputs.remove = metadata.remove === true;
+                if (/^\d+$/.test(requested)) {
+                  const number = Number(requested);
+                  const { data: pull } = await github.rest.pulls.get({ ...repository, pull_number: number });
+                  if (pull.head.repo?.full_name !== fullName) {
+                    throw new Error('Only same-repository PR previews are supported.');
+                  }
+                  outputs.previewPath = pullRequestPreviewPath(number);
+                  outputs.remove ||= pull.state === 'closed';
+                } else if (requested) {
+                  outputs.previewPath = branchPreviewPath(requested);
+                  if (!outputs.remove) {
+                    await github.rest.repos.getBranch({ ...repository, branch: requested });
+                  }
+                } else if (outputs.remove) {
+                  throw new Error('Select a PR number or branch to remove.');
                 }
-                outputs.previewPath = pullRequestPreviewPath(number);
-                outputs.remove ||= pull.state === 'closed';
-              } else if (requested) {
-                outputs.previewPath = branchPreviewPath(requested);
-                if (!outputs.remove) {
-                  await github.rest.repos.getBranch({ ...repository, branch: requested });
-                }
-              } else if (outputs.remove) {
-                throw new Error('Select a PR number or branch to remove.');
+                outputs.downloadPreview = Boolean(outputs.previewPath) && !outputs.remove;
               }
-              outputs.downloadPreview = Boolean(outputs.previewPath) && !outputs.remove;
+              // A conflicted pull request gets no pull_request run when it closes, so its preview
+              // would linger. Stored directory names are validated and each PR is looked up here.
+              try {
+                const { data: stored } = await github.rest.repos.getContent({ ...repository, path: 'pr-preview', ref: 'gh-pages' });
+                for (const entry of Array.isArray(stored) ? stored : []) {
+                  const match = /^pr-(\d+)$/.exec(entry.name);
+                  if (entry.type !== 'dir' || !match) continue;
+                  const number = Number(match[1]);
+                  if (!Number.isSafeInteger(number) || number <= 0) continue;
+                  let open = false;
+                  try {
+                    open = (await github.rest.pulls.get({ ...repository, pull_number: number })).data.state === 'open';
+                  } catch (error) {
+                    if (error.status !== 404) throw error;
+                  }
+                  if (!open && pullRequestPreviewPath(number) !== outputs.previewPath) {
+                    outputs.prune.push(pullRequestPreviewPath(number));
+                  }
+                }
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
             } else if (run.event === 'pull_request') {
-              const number = metadata.number;
-              if (!Number.isSafeInteger(number) || number <= 0) {
-                throw new Error('Metadata carries no valid pull request number.');
-              }
-              // Prefer the event's own association; fall back to the commit lookup, which also
-              // covers runs whose pull_requests list is empty.
-              let candidates = (run.pull_requests ?? []).map((candidate) => candidate.number);
+              // The number comes from the event's own association, never from the metadata; the
+              // metadata may only agree. The commit lookup covers an empty pull_requests list.
+              let candidates = (run.pull_requests ?? []).filter((candidate) => candidate.base?.ref === 'main');
               if (candidates.length === 0) {
                 const { data: associated } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
                   ...repository,
                   commit_sha: run.head_sha,
                 });
-                candidates = associated.map((candidate) => candidate.number);
+                candidates = associated.filter((candidate) =>
+                  candidate.base.ref === 'main' &&
+                  candidate.head.sha === run.head_sha &&
+                  candidate.head.repo?.full_name === fullName);
               }
-              if (!candidates.includes(number)) {
-                throw new Error(`Run ${run.id} is not associated with pull request ${number}.`);
+              if (candidates.length !== 1) {
+                return skip(`${candidates.length} pull requests to main match this run.`);
+              }
+              const number = candidates[0].number;
+              if (metadata.number !== number) {
+                throw new Error(`Metadata names pull request ${metadata.number}, but the run belongs to ${number}.`);
               }
               const { data: pull } = await github.rest.pulls.get({ ...repository, pull_number: number });
-              if (pull.head.repo?.full_name !== fullName) {
-                throw new Error('Only same-repository PR previews are supported.');
+              if (pull.base.ref !== 'main' || pull.head.repo?.full_name !== fullName) {
+                return skip(`pull request ${number} does not target main from this repository.`);
               }
               if (pull.head.sha !== run.head_sha) {
                 // A newer commit has its own run; this build is already superseded.
@@ -193,6 +228,7 @@ jobs:
         env:
           PREVIEW_PATH: ${{ needs.prepare.outputs.preview-path }}
           REMOVE_PREVIEW: ${{ needs.prepare.outputs.remove }}
+          PRUNE_PREVIEW_PATHS: ${{ needs.prepare.outputs.prune-paths }}
         run: |
           bash .github/scripts/assemble-pages.sh
       - name: Retain combined site for subsequent deployments

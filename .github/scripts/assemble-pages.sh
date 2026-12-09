@@ -6,6 +6,18 @@ if [ -d incoming ] && [ -n "$(find incoming -type l -print -quit)" ]; then
   echo "Refusing artifact content that contains symbolic links." >&2
   exit 1
 fi
+# Size caps keep a runaway or hostile artifact from filling the runner or hitting the Pages
+# limit (1 GB per site, per GitHub's documentation) in a way that is hard to diagnose. The site cap
+# is half the Pages limit; one artifact is capped at a quarter of it. The game's real site is well
+# under 1 MB, so both leave generous room. Overridable through the environment.
+maximum_artifact_kilobytes="${PAGES_MAXIMUM_ARTIFACT_KILOBYTES:-131072}"
+maximum_site_kilobytes="${PAGES_MAXIMUM_SITE_KILOBYTES:-524288}"
+for artifact in incoming/site-production incoming/site-preview; do
+  if [ -d "$artifact" ] && [ "$(du -sk "$artifact" | cut -f1)" -gt "$maximum_artifact_kilobytes" ]; then
+    echo "$artifact exceeds ${maximum_artifact_kilobytes} KB." >&2
+    exit 1
+  fi
+done
 mkdir site
 if [ -d stored-site ]; then
   rsync -a --exclude='.git' stored-site/ site/
@@ -29,9 +41,20 @@ if [ -n "$PREVIEW_PATH" ]; then
     rsync -a --checksum --delete incoming/site-preview/ "site/$PREVIEW_PATH/"
   fi
 fi
+# Previews of pull requests that were closed without a pull_request run (for example while
+# conflicted) are pruned on production publishes. The workflow derives these from stored
+# directory names; the pattern still guards the removal.
+for pruned in ${PRUNE_PREVIEW_PATHS:-}; do
+  [[ "$pruned" =~ ^pr-preview/pr-[0-9]+$ ]]
+  rm -rf -- "site/$pruned"
+done
 # A preview can never replace the root index or production revision marker.
 if [ -d incoming/site-production ]; then
   cmp incoming/site-production/index.html site/index.html
   cmp incoming/site-production/deployed-version.json site/deployed-version.json
+fi
+if [ "$(du -sk site | cut -f1)" -gt "$maximum_site_kilobytes" ]; then
+  echo "Assembled site exceeds ${maximum_site_kilobytes} KB." >&2
+  exit 1
 fi
 touch site/.nojekyll

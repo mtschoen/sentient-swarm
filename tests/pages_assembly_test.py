@@ -150,6 +150,42 @@ class PagesAssemblyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "site").exists())
 
+    def assemble_with_environment(self, **extra):
+        return subprocess.run(
+            ["bash", str(SCRIPT)],
+            cwd=self.root,
+            env={**os.environ, "PREVIEW_PATH": "", "REMOVE_PREVIEW": "false", **extra},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_prune_removes_listed_previews_only(self):
+        self.stored_site()
+        self.write("stored-site/pr-preview/pr-9/index.html", "closed while conflicted")
+        result = self.assemble_with_environment(PRUNE_PREVIEW_PATHS="pr-preview/pr-9")
+        self.assert_success(result)
+        self.assertFalse((self.root / "site/pr-preview/pr-9").exists())
+        self.assert_other_previews_preserved()
+
+    def test_prune_rejects_paths_outside_preview_directories(self):
+        self.write("protected/index.html", "keep me")
+        result = self.assemble_with_environment(PRUNE_PREVIEW_PATHS="../protected")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.root / "protected/index.html").read_text(), "keep me")
+
+    def test_oversized_artifact_is_refused(self):
+        result = self.assemble_with_environment(PAGES_MAXIMUM_ARTIFACT_KILOBYTES="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exceeds", result.stderr)
+        self.assertFalse((self.root / "site").exists())
+
+    def test_oversized_assembled_site_is_refused(self):
+        self.stored_site()
+        result = self.assemble_with_environment(PAGES_MAXIMUM_SITE_KILOBYTES="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Assembled site exceeds", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
