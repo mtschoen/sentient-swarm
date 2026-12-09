@@ -8,7 +8,7 @@ import { MAXIMUM_SPAWN_GATES } from '../../src/sim/spawn-director.js';
 import { SWARM_SHIP_RADIUS } from '../../src/game/player-swarm.js';
 
 const STEP = 1 / 60;
-// Peak radius of the 12-ship swarm around its point (AGENTS.md).
+// Peak radius of the 12-ship swarm around its point (docs/world-and-camera.md).
 const SWARM_PEAK_RADIUS = 1.234;
 
 function stepFor(hive, present, seconds) {
