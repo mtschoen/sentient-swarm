@@ -1,5 +1,8 @@
 name: Publish Pages
 run-name: Publish ${{ github.event.repository.name }}
+# Shared web game pipeline file: edit it in the canonical repository named in
+# .github/web-game-template.json, then sync. It reads nothing from .github/web-game.json, which a
+# pull request controls.
 
 # Privileged half of the Pages pipeline. workflow_run workflows always run the default-branch
 # copy of this file, so pull request code never executes here. Everything the Build Pages run

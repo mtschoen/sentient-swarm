@@ -1,7 +1,9 @@
 // Shared by the unprivileged build workflow (to choose the Vite base) and the privileged publish
 // workflow (to choose where to write), so the two can never disagree about a preview location.
 // The publish side re-derives paths with these functions and never reads one from an artifact.
-const { createHash } = require('node:crypto');
+// getBuiltinModule instead of require: the TypeScript repositories lint this file with
+// @typescript-eslint/no-require-imports, and github-script cannot import an ES module file.
+const { createHash } = process.getBuiltinModule('node:crypto');
 
 function pullRequestPreviewPath(number) {
   if (!Number.isSafeInteger(number) || number <= 0) {

@@ -1,5 +1,7 @@
 name: Build Pages
 run-name: Build Pages (${{ github.event_name }})
+# Shared web game pipeline file: edit it in the canonical repository named in
+# .github/web-game-template.json, then sync. Repository-specific values live in .github/web-game.json.
 
 # Unprivileged half of the Pages pipeline. It runs pull request code with a read-only token and
 # hands the result to pages.yml (workflow_run, trusted default-branch code) as artifacts. It
@@ -124,24 +126,40 @@ jobs:
         with:
           ref: ${{ matrix.revision }}
           persist-credentials: false
+      # The configuration comes from the pull request, which is fine here: this job runs that pull
+      # request's code anyway, and pages.yml reads nothing from it.
+      - name: Read pipeline configuration
+        id: config
+        run: node .github/scripts/web-game-config.mjs >> "$GITHUB_OUTPUT"
       - name: Set up Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24
+          node-version: ${{ steps.config.outputs.node-version }}
           package-manager-cache: false
       - run: npm ci
-      - run: npm test
+      - name: Test
+        env:
+          SCRIPT_NAME: ${{ steps.config.outputs.test-script }}
+        run: npm run "$SCRIPT_NAME"
       - name: Build for the destination path
         env:
           PAGES_BASE: ${{ matrix.base }}
           SOURCE_REVISION: ${{ matrix.revision }}
+          SCRIPT_NAME: ${{ steps.config.outputs.build-script }}
+          BASE_PATH_MODE: ${{ steps.config.outputs.base-path }}
+          OUTPUT_DIRECTORY: ${{ steps.config.outputs.output-directory }}
         run: |
-          npm run build
-          printf '{"revision":"%s"}\n' "$SOURCE_REVISION" > dist/deployed-version.json
+          # PAGES_BASE is always set; "argument" also passes it to the build as --base.
+          if [ "$BASE_PATH_MODE" = argument ]; then
+            npm run "$SCRIPT_NAME" -- --base="$PAGES_BASE"
+          else
+            npm run "$SCRIPT_NAME"
+          fi
+          printf '{"revision":"%s"}\n' "$SOURCE_REVISION" > "$OUTPUT_DIRECTORY/deployed-version.json"
       - name: Upload static build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: site-${{ matrix.name }}
-          path: dist
+          path: ${{ steps.config.outputs.output-directory }}
           if-no-files-found: error
           retention-days: 7

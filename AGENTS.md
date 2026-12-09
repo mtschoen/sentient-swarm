@@ -24,6 +24,7 @@ Read the one that matches the task; each describes the current behavior and its 
 - `docs/online.md` - WebRTC split-authority online play (stage 4).
 - `docs/frame-order.md` - GPU pass order, `Game.update` step order, pause, loading, watch mode, capacity swaps.
 - `docs/file-map.md` - what lives in each `src/` and `tests/` directory.
+- `docs/web-game-pipeline.md` - the CI and Pages pipeline shared with the other web game repositories: this repository holds the canonical copy, so edit the shared files here, configure through `.github/web-game.json`, and run `node --test ".github/tests/*.node-test.mjs"` for its tests.
 
 ## Commands
 
@@ -32,7 +33,7 @@ Read the one that matches the task; each describes the current behavior and its 
 - `npm test`: CPU logic tests via node:test.
 - `npm run smoke`: Playwright browser smoke test.
 - `npm run coverage`: `node --test` with Node's built-in coverage over `src/**/*.js` (no dependency), failing under the line and function floors in `package.json` (92 and 86); `src/sim/grid.js` and `src/render/render-shaders.js` are excluded by exact path (GPU-only modules; `tests/coverage.test.js` rejects wildcards and stale paths).
-- `npm run check:gpu`: `tests/browser/gpu-checks.mjs` runs the small GPU page checks in sequence (`webgpu-probe`, `grid`, `player`, `simulation`, `projectiles`, `bloom`); exit 2 means the probe found no adapter. `WEBGPU_ADAPTER=fallback` forces the software adapter (test side only, never the default). CI: `.github/workflows/check.yml` runs `npm test`, `npm run coverage` and `npm run build` on every push and pull request, plus a required software-GPU `npm run check:gpu` job; `browser.yml` runs the browser suite on a self-hosted GPU runner (main pushes and manual dispatch only); `tests/workflows.test.js` checks the workflow files by fixed spelling.
+- `npm run check:gpu`: `tests/browser/gpu-checks.mjs` runs the small GPU page checks in sequence (`webgpu-probe`, `grid`, `player`, `simulation`, `projectiles`, `bloom`); exit 2 means the probe found no adapter. `WEBGPU_ADAPTER=fallback` forces the software adapter (test side only, never the default). CI: the shared `.github/workflows/web-game.yml` runs `npm test`, `npm run coverage`, `npm run build`, the pipeline tests and the template drift check on every push and pull request; `check.yml` runs the blocking software-GPU `npm run check:gpu` job; `browser.yml` runs the browser suite on a self-hosted GPU runner (main pushes and manual dispatch only); `tests/workflows.test.js` checks this repository's own workflow files by fixed spelling.
 
 ## Audio and probe rules
 

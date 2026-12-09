@@ -1,0 +1,86 @@
+name: Web game
+# Shared web game pipeline file: edit it in the canonical repository named in
+# .github/web-game-template.json, then sync. Repository-specific values live in .github/web-game.json.
+
+on:
+  push:
+  pull_request:
+
+# Untrusted pull request code runs here with a read-only token and no persisted credentials.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's preinstalled Node reads the configuration before the configured one is set up.
+      - name: Read pipeline configuration
+        id: config
+        run: node .github/scripts/web-game-config.mjs >> "$GITHUB_OUTPUT"
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ steps.config.outputs.node-version }}
+          package-manager-cache: false
+      - run: npm ci
+      - name: Pipeline tests
+        run: node --test ".github/tests/*.node-test.mjs"
+      - name: Test
+        env:
+          SCRIPT_NAME: ${{ steps.config.outputs.test-script }}
+        run: npm run "$SCRIPT_NAME"
+      - name: Lint
+        if: steps.config.outputs.lint-script != ''
+        env:
+          SCRIPT_NAME: ${{ steps.config.outputs.lint-script }}
+        run: npm run "$SCRIPT_NAME"
+      - name: Format check
+        if: steps.config.outputs.format-check-script != ''
+        env:
+          SCRIPT_NAME: ${{ steps.config.outputs.format-check-script }}
+        run: npm run "$SCRIPT_NAME"
+      - name: Coverage
+        if: steps.config.outputs.coverage-script != ''
+        env:
+          SCRIPT_NAME: ${{ steps.config.outputs.coverage-script }}
+        run: npm run "$SCRIPT_NAME"
+      - name: Build
+        env:
+          SCRIPT_NAME: ${{ steps.config.outputs.build-script }}
+        run: npm run "$SCRIPT_NAME"
+
+  pages-assembly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The assembly tests skip themselves when rsync is missing, which would turn this job green
+      # without running a case; fail instead.
+      - name: Require rsync
+        run: command -v rsync
+      - name: Test production and preview assembly with real rsync
+        run: python3 .github/tests/pages_assembly_test.py
+
+  template-drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Fetches the canonical shared files through the contents API with the read-only job token;
+      # passes trivially in the canonical repository. On a pull request the base revision tells a
+      # shared file this change edited (fails) from one that was already behind (warns).
+      - name: Compare shared files with the canonical repository
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_REVISION: ${{ github.event.pull_request.base.sha }}
+        run: node .github/scripts/web-game-template.mjs check

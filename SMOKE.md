@@ -36,6 +36,6 @@ Run from the repository root. The browser scripts start their own Vite dev serve
 
 ### Where each runs
 
-- Every push and pull request (`check.yml`): `npm test`, `npm run coverage`, `npm run build`, and an advisory `npm run check:gpu` on the software adapter.
+- Every push and pull request: `npm test`, `npm run coverage` and `npm run build` (`web-game.yml`), and a blocking `npm run check:gpu` on the software adapter (`check.yml`).
 - Main pushes and manual dispatch on a self-hosted GPU runner (`browser.yml`): the smokes, `quality.mjs`, `check:gpu`, `steer.mjs` and `bloom.mjs`.
 - Local only: `audio-render.mjs`, `render-capture.mjs`, the capture scripts and the phone checklist above.

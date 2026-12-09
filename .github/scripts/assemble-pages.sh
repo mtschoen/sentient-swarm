@@ -8,8 +8,8 @@ if [ -d incoming ] && [ -n "$(find incoming -type l -print -quit)" ]; then
 fi
 # Size caps keep a runaway or hostile artifact from filling the runner or hitting the Pages
 # limit (1 GB per site, per GitHub's documentation) in a way that is hard to diagnose. The site cap
-# is half the Pages limit; one artifact is capped at a quarter of it. The game's real site is well
-# under 1 MB, so both leave generous room. Overridable through the environment.
+# is half the Pages limit; one artifact is capped at a quarter of it. The games' real sites are a
+# few megabytes at most, so both leave generous room. Overridable through the environment.
 maximum_artifact_kilobytes="${PAGES_MAXIMUM_ARTIFACT_KILOBYTES:-131072}"
 maximum_site_kilobytes="${PAGES_MAXIMUM_SITE_KILOBYTES:-524288}"
 # A non-numeric value would make the -gt tests below error out inside if and silently disable the cap.
