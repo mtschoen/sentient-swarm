@@ -6,6 +6,8 @@
     ".github/workflows/web-game.yml",
     ".github/workflows/pages-build.yml",
     ".github/workflows/pages.yml",
+    ".gitea/workflows/web-game.yml",
+    ".gitea/workflows/github-sync.yml",
     ".github/scripts/assemble-pages.sh",
     ".github/scripts/preview-path.cjs",
     ".github/scripts/web-game-config.mjs",

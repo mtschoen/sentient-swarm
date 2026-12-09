@@ -8,8 +8,9 @@
 //     other event every difference is a warning.
 //   node .github/scripts/web-game-template.mjs sync [--from <directory>] [<target>]
 //     Writes the canonical files into <target> (default: the current directory). With --from they
-//     are read from that directory's working tree as checked out, otherwise from GitHub.
-// Only the GitHub reader touches the network; tests pass their own readers.
+//     are read from that directory's working tree as checked out, otherwise from the forge the
+//     job runs on (GitHub outside CI).
+// Only the forge reader touches the network; tests pass their own readers and fetch fakes.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,11 +22,13 @@ export const manifestPath = '.github/web-game-template.json';
 // named its own repository as canonical would otherwise skip the comparison.
 export const canonicalRepository = 'mtschoen/sentient-swarm';
 export const canonicalReference = 'main';
+export const gitHubApiUrl = 'https://api.github.com';
 export const syncCommand = 'node .github/scripts/web-game-template.mjs sync';
 
-// Relative paths whose segments never start with a dot unless the segment is .github.
+// Relative paths whose segments never start with a dot unless the first is .github or .gitea.
 const sharedPathPattern =
-  /^(\.github|[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$/;
+  /^(\.github|\.gitea|[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$/;
+const ownerPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const revisionPattern = /^[0-9a-f]{40}$/;
 
 export function parseManifest(text) {
@@ -73,10 +76,37 @@ export function localReader(root) {
 
 const defaultSleep = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
 
-// The contents API rather than raw.githubusercontent.com: the raw host is a CDN that keeps serving
-// a file for about five minutes after a push, which would report a fresh fix as drift. Server
-// errors and network failures are retried, since one flaky request should not fail the job.
-export function gitHubReader({
+// Where the canonical copy lives for the forge this job runs on. Both GitHub and Gitea set
+// GITHUB_API_URL to their own API base; outside CI it is unset and GitHub is meant. On GitHub the
+// canonical repository is the constant above. On any other forge the game repositories share one
+// owner there too, so the canonical copy is that owner's repository of the same name; deriving it
+// keeps the forge's address out of the shared files.
+export function canonicalSource(environment = process.env) {
+  const apiUrl = (environment.GITHUB_API_URL || gitHubApiUrl).replace(/\/+$/, '');
+  if (apiUrl === gitHubApiUrl) {
+    return { forge: 'github', apiUrl, repository: canonicalRepository };
+  }
+  const [owner, name, extra] = (environment.GITHUB_REPOSITORY ?? '').split('/');
+  if (!ownerPattern.test(owner ?? '') || !name || extra !== undefined) {
+    throw new Error(
+      `GITHUB_REPOSITORY must be owner/repository on a forge other than GitHub, got: ${environment.GITHUB_REPOSITORY}`,
+    );
+  }
+  return {
+    forge: 'gitea',
+    apiUrl,
+    repository: `${owner}/${canonicalRepository.split('/')[1]}`,
+  };
+}
+
+// Raw file content at a reference. GitHub: the contents API with the raw media type rather than
+// raw.githubusercontent.com, a CDN that keeps serving a file for about five minutes after a push,
+// which would report a fresh fix as drift. Gitea: its raw endpoint, which reads the repository
+// directly. Server errors and network failures are retried, since one flaky request should not
+// fail the job.
+export function forgeReader({
+  forge,
+  apiUrl,
   repository,
   reference,
   token,
@@ -84,13 +114,16 @@ export function gitHubReader({
   sleep = defaultSleep,
   attempts = 3,
 }) {
+  const query = `?ref=${encodeURIComponent(reference)}`;
+  const urlFor =
+    forge === 'github'
+      ? (path) => `${apiUrl}/repos/${repository}/contents/${path}${query}`
+      : (path) => `${apiUrl}/repos/${repository}/raw/${path}${query}`;
+  const headers = { 'User-Agent': 'web-game-template' };
+  if (forge === 'github') headers.Accept = 'application/vnd.github.raw+json';
+  if (token) headers.Authorization = `Bearer ${token}`;
   return async (path) => {
-    const url = `https://api.github.com/repos/${repository}/contents/${path}?ref=${encodeURIComponent(reference)}`;
-    const headers = {
-      Accept: 'application/vnd.github.raw+json',
-      'User-Agent': 'web-game-template',
-    };
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const url = urlFor(path);
     for (let attempt = 1; ; attempt += 1) {
       let response;
       try {
@@ -110,6 +143,10 @@ export function gitHubReader({
       await sleep(1000 * attempt);
     }
   };
+}
+
+export function gitHubReader(options) {
+  return forgeReader({ forge: 'github', apiUrl: gitHubApiUrl, ...options });
 }
 
 // Reads the canonical manifest first, so a file added upstream is checked before this repository
@@ -156,11 +193,11 @@ export async function classifyDrift({ drift, readBase }) {
   return classified;
 }
 
-export function annotation({ path, reason, severity }) {
+export function annotation({ path, reason, severity }, repository = canonicalRepository) {
   if (severity === 'error') {
-    return `::error file=${path}::This change makes ${path} differ from the canonical copy in ${canonicalRepository}. Edit shared files there, then sync.`;
+    return `::error file=${path}::This change makes ${path} differ from the canonical copy in ${repository}. Edit shared files there, then sync.`;
   }
-  return `::warning file=${path}::Template update available: ${path} is ${reason} compared with ${canonicalRepository}. Run \`${syncCommand}\`.`;
+  return `::warning file=${path}::Template update available: ${path} is ${reason} compared with ${repository}. Run \`${syncCommand}\`.`;
 }
 
 export function writeCanonicalFiles({ canonicalFiles, target }) {
@@ -173,11 +210,11 @@ export function writeCanonicalFiles({ canonicalFiles, target }) {
 
 // Both copies go under one scratch directory as local/<path> and canonical/<path>, so the diff
 // headers name the shared file instead of two long temporary paths.
-function showDiff({ classified, canonicalFiles }) {
+function showDiff({ classified, canonicalFiles, repository }) {
   const scratch = mkdtempSync(join(tmpdir(), 'web-game-template-'));
   try {
     for (const item of classified) {
-      console.log(annotation(item));
+      console.log(annotation(item, repository));
       const copies = { canonical: canonicalFiles.get(item.path) };
       if (item.localText !== null) copies.local = item.localText;
       for (const [side, text] of Object.entries(copies)) {
@@ -214,29 +251,35 @@ export function parseArguments(argumentList, workingDirectory = process.cwd()) {
   return options;
 }
 
-function gitHubToken() {
+function jobToken() {
   return process.env.GITHUB_TOKEN;
 }
 
+// The canonical copy is read anonymously on Gitea, where the job token is scoped to the job's own
+// repository; the template repository is public on both forges.
+function canonicalReader(options, source) {
+  if (options.from) return localReader(options.from);
+  return forgeReader({
+    ...source,
+    reference: canonicalReference,
+    token: source.forge === 'github' ? jobToken() : '',
+  });
+}
+
 async function check(options) {
+  const source = canonicalSource();
+  const { repository } = source;
   // The canonical repository defines the template, so it cannot drift from itself.
-  if (process.env.GITHUB_REPOSITORY === canonicalRepository) {
-    console.log(`This is ${canonicalRepository}, the canonical copy; nothing to compare.`);
+  if (process.env.GITHUB_REPOSITORY === repository) {
+    console.log(`This is ${repository}, the canonical copy; nothing to compare.`);
     return 0;
   }
   // Validates the local manifest too, so a manifest pointing elsewhere fails here.
   parseManifest(readFileSync(join(options.target, manifestPath), 'utf8'));
-  const readCanonical = options.from
-    ? localReader(options.from)
-    : gitHubReader({
-        repository: canonicalRepository,
-        reference: canonicalReference,
-        token: gitHubToken(),
-      });
-  const canonicalFiles = await readCanonicalSet(readCanonical);
+  const canonicalFiles = await readCanonicalSet(canonicalReader(options, source));
   const drift = await findDrift({ canonicalFiles, readLocal: localReader(options.target) });
   if (drift.length === 0) {
-    console.log(`All ${canonicalFiles.size} shared files match ${canonicalRepository}.`);
+    console.log(`All ${canonicalFiles.size} shared files match ${repository}.`);
     return 0;
   }
   const baseRevision = process.env.BASE_REVISION ?? '';
@@ -244,18 +287,20 @@ async function check(options) {
     throw new Error(`BASE_REVISION must be a full commit SHA, got: ${baseRevision}`);
   }
   const readBase = baseRevision
-    ? gitHubReader({
+    ? forgeReader({
+        forge: source.forge,
+        apiUrl: source.apiUrl,
         repository: process.env.GITHUB_REPOSITORY,
         reference: baseRevision,
-        token: gitHubToken(),
+        token: jobToken(),
       })
     : null;
   const classified = await classifyDrift({ drift, readBase });
-  showDiff({ classified, canonicalFiles });
+  showDiff({ classified, canonicalFiles, repository });
   const errors = classified.filter((item) => item.severity === 'error').length;
   console.log(
-    `${classified.length} shared file(s) differ from ${canonicalRepository}; ${errors} changed by ` +
-      `this change. Shared files are edited in ${canonicalRepository} and brought here by: ${syncCommand}`,
+    `${classified.length} shared file(s) differ from ${repository}; ${errors} changed by ` +
+      `this change. Shared files are edited in ${repository} and brought here by: ${syncCommand}`,
   );
   return errors > 0 ? 1 : 0;
 }
@@ -264,14 +309,8 @@ async function main(argumentList) {
   const options = parseArguments(argumentList);
   if (options.command === 'check') return check(options);
   if (options.command === 'sync') {
-    const readCanonical = options.from
-      ? localReader(options.from)
-      : gitHubReader({
-          repository: canonicalRepository,
-          reference: canonicalReference,
-          token: gitHubToken(),
-        });
-    const canonicalFiles = await readCanonicalSet(readCanonical);
+    const source = options.from ? null : canonicalSource();
+    const canonicalFiles = await readCanonicalSet(canonicalReader(options, source));
     writeCanonicalFiles({ canonicalFiles, target: options.target });
     console.log(`Wrote ${canonicalFiles.size} shared files into ${options.target}.`);
     return 0;

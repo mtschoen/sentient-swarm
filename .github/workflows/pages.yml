@@ -216,6 +216,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      published: ${{ steps.assemble.outputs.published }}
     steps:
       - name: Checkout trusted default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,25 +247,30 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       - name: Assemble production and previews without executing build content
+        id: assemble
         env:
           PREVIEW_PATH: ${{ needs.prepare.outputs.preview-path }}
           REMOVE_PREVIEW: ${{ needs.prepare.outputs.remove }}
           PRUNE_PREVIEW_PATHS: ${{ needs.prepare.outputs.prune-paths }}
         run: |
           bash .github/scripts/assemble-pages.sh
+      # A removal before anything was published leaves nothing to store or deploy.
       - name: Retain combined site for subsequent deployments
+        if: steps.assemble.outputs.published == 'true'
         uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
         with:
           branch: gh-pages
           folder: site
           force: false
       - name: Upload complete Pages site
+        if: steps.assemble.outputs.published == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
   deploy:
     needs: [prepare, assemble]
+    if: needs.assemble.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write

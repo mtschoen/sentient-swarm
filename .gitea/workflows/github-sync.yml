@@ -1,0 +1,74 @@
+name: GitHub sync
+# Shared web game pipeline file: edit it in the canonical repository named in
+# .github/web-game-template.json, then sync. Repository-specific values live in .github/web-game.json.
+# Gitea holds the canonical main. Once a day this pushes it to the GitHub repository as a plain
+# fast-forward: no force, no mirror, no prune, main only. GitHub-only branches and gh-pages are
+# never touched, and a GitHub main that has moved on (a pull request merged there) fails the run
+# instead of being overwritten. The push to GitHub main then builds and publishes Pages there.
+# Configure with the repository variable SYNC_GITHUB_REPOSITORY (owner/name on GitHub) and the
+# secret SYNC_GITHUB_TOKEN (a fine-grained GitHub token for that one repository with Contents read
+# and write). HTTPS rather than SSH, so the push works through the runner's web proxy. Without the
+# secret the run ends successfully with a notice and pushes nothing.
+
+on:
+  schedule:
+    - cron: '23 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-sync
+  cancel-in-progress: false
+
+jobs:
+  push-main:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check configuration
+        id: configuration
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_GITHUB_TOKEN }}
+          SYNC_REPOSITORY: ${{ vars.SYNC_GITHUB_REPOSITORY }}
+          REFERENCE: ${{ github.ref }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::notice::GitHub sync is not configured: the SYNC_GITHUB_TOKEN secret is not set, so nothing was pushed."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$REFERENCE" != refs/heads/main ]; then
+            echo "::notice::Only main is pushed to GitHub, and this run is on $REFERENCE, so nothing was pushed."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$SYNC_REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::The SYNC_GITHUB_REPOSITORY variable must be owner/name on GitHub, got: '$SYNC_REPOSITORY'."
+            exit 1
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+      - name: Checkout main with full history
+        if: steps.configuration.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fast-forward GitHub main
+        if: steps.configuration.outputs.configured == 'true'
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_GITHUB_TOKEN }}
+          SYNC_REPOSITORY: ${{ vars.SYNC_GITHUB_REPOSITORY }}
+        run: |
+          # The credential reaches git through environment configuration for this one command: never
+          # in the remote URL, the command line or a config file.
+          authorization="$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 -w0)"
+          echo "::add-mask::$authorization"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $authorization"
+          if ! git push "https://github.com/$SYNC_REPOSITORY.git" "$GITHUB_SHA:refs/heads/main"; then
+            echo "::error::GitHub refused the fast-forward: its main has commits this main lacks, or the token cannot push. Bring GitHub-only commits into this main first; nothing was overwritten."
+            exit 1
+          fi

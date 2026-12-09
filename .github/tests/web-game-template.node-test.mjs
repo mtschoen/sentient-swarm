@@ -10,8 +10,11 @@ import {
   annotation,
   canonicalReference,
   canonicalRepository,
+  canonicalSource,
   classifyDrift,
   findDrift,
+  forgeReader,
+  gitHubApiUrl,
   gitHubReader,
   localReader,
   manifestPath,
@@ -48,10 +51,17 @@ test('the manifest rejects unsafe paths and must list itself', () => {
     'docs/../../x',
     'single',
     '.github/.hidden',
+    '.gitea/.hidden',
+    '.other/workflows/a.yml',
   ]) {
     assert.throws(() => parseManifest(manifestText([manifestPath, bad])), bad);
   }
   assert.throws(() => parseManifest(manifestText(['.github/scripts/a.sh'])));
+});
+
+test('the manifest accepts files under .gitea for the Gitea workflows', () => {
+  const manifest = parseManifest(manifestText([manifestPath, '.gitea/workflows/web-game.yml']));
+  assert.ok(manifest.files.includes('.gitea/workflows/web-game.yml'));
 });
 
 test('a manifest naming another canonical repository or branch fails instead of skipping', () => {
@@ -255,4 +265,93 @@ test('--from needs a value, and paths resolve against the working directory', ()
   assert.equal(options.from, resolve('/work', 'canonical'));
   assert.equal(options.target, resolve('/work', 'game'));
   assert.equal(parseArguments(['check'], '/work').target, '/work');
+});
+
+test('on GitHub, and outside CI, the canonical copy is the fixed GitHub repository', () => {
+  const expected = { forge: 'github', apiUrl: gitHubApiUrl, repository: canonicalRepository };
+  assert.deepEqual(canonicalSource({}), expected);
+  assert.deepEqual(
+    canonicalSource({
+      GITHUB_API_URL: 'https://api.github.com',
+      GITHUB_REPOSITORY: 'other/polyphase',
+    }),
+    expected,
+  );
+});
+
+test("on another forge the canonical copy is the same owner's template repository there", () => {
+  assert.deepEqual(
+    canonicalSource({
+      GITHUB_API_URL: 'https://forge.example/api/v1/',
+      GITHUB_REPOSITORY: 'someone/polyphase',
+    }),
+    {
+      forge: 'gitea',
+      apiUrl: 'https://forge.example/api/v1',
+      repository: 'someone/sentient-swarm',
+    },
+  );
+  for (const repository of [undefined, '', 'no-slash', 'a/b/c', '../x', '/game']) {
+    assert.throws(
+      () =>
+        canonicalSource({
+          GITHUB_API_URL: 'https://forge.example/api/v1',
+          GITHUB_REPOSITORY: repository,
+        }),
+      /owner\/repository/,
+      String(repository),
+    );
+  }
+});
+
+test('the Gitea reader asks the raw endpoint at the reference without the GitHub media type', async () => {
+  const requests = [];
+  const responses = [
+    { status: 200, ok: true, text: async () => 'content' },
+    { status: 404, ok: false },
+    { status: 502, ok: false },
+    { status: 200, ok: true, text: async () => 'after retry' },
+  ];
+  const delays = [];
+  const read = forgeReader({
+    forge: 'gitea',
+    apiUrl: 'https://forge.example/api/v1',
+    repository: 'someone/sentient-swarm',
+    reference: 'feature/x',
+    token: '',
+    sleep: async (milliseconds) => delays.push(milliseconds),
+    fetchImplementation: async (url, options) => {
+      requests.push({ url, options });
+      return responses.shift();
+    },
+  });
+  assert.equal(await read('.gitea/workflows/web-game.yml'), 'content');
+  assert.equal(await read('docs/missing.md'), null);
+  assert.equal(await read('docs/flaky.md'), 'after retry');
+  assert.equal(
+    requests[0].url,
+    'https://forge.example/api/v1/repos/someone/sentient-swarm/raw/.gitea/workflows/web-game.yml?ref=feature%2Fx',
+  );
+  assert.deepEqual(requests[0].options.headers, { 'User-Agent': 'web-game-template' });
+  assert.deepEqual(delays, [1000]);
+  const withToken = forgeReader({
+    forge: 'gitea',
+    apiUrl: 'https://forge.example/api/v1',
+    repository: 'someone/polyphase',
+    reference: 'main',
+    token: 'job-token',
+    fetchImplementation: async (url, options) => {
+      assert.equal(options.headers.Authorization, 'Bearer job-token');
+      return { status: 403, ok: false };
+    },
+  });
+  await assert.rejects(withToken('x/y'), /HTTP 403/);
+});
+
+test('annotations name the canonical repository of the forge in use', () => {
+  const item = { path: 'a/b.sh', reason: 'different', severity: 'warning' };
+  assert.ok(annotation(item).includes(canonicalRepository));
+  assert.ok(
+    annotation(item, 'someone/sentient-swarm').includes('compared with someone/sentient-swarm.'),
+  );
 });

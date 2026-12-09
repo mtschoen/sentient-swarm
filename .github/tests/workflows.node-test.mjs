@@ -1,18 +1,32 @@
 // Fixed-spelling checks over the workflow files, shared by every web game repository. No YAML
 // parser is available to plain `node --test` and none may be added, so these tests read lines and
 // substrings, never parse YAML. Repository-specific workflows get their own tests in each repository.
+// GitHub runs .github/workflows; Gitea runs .gitea/workflows only, because that directory, once
+// present, replaces .github/workflows there. Names below are relative to the repository root.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const workflowDirectory = join(dirname(fileURLToPath(import.meta.url)), '..', 'workflows');
-const workflowNames = readdirSync(workflowDirectory).filter((name) => name.endsWith('.yml'));
-const sharedWorkflowNames = ['web-game.yml', 'pages-build.yml', 'pages.yml'];
+const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+function workflowsIn(directory) {
+  return readdirSync(join(repositoryRoot, directory))
+    .filter((name) => name.endsWith('.yml'))
+    .map((name) => `${directory}/${name}`);
+}
+const workflowNames = [...workflowsIn('.github/workflows'), ...workflowsIn('.gitea/workflows')];
+const sharedWorkflowNames = [
+  '.github/workflows/web-game.yml',
+  '.github/workflows/pages-build.yml',
+  '.github/workflows/pages.yml',
+  '.gitea/workflows/web-game.yml',
+  '.gitea/workflows/github-sync.yml',
+];
 
 function read(name) {
-  return readFileSync(join(workflowDirectory, name), 'utf8').replace(/\r\n/g, '\n');
+  const path = name.includes('/') ? name : `.github/workflows/${name}`;
+  return readFileSync(join(repositoryRoot, path), 'utf8').replace(/\r\n/g, '\n');
 }
 
 function lines(name) {
@@ -62,7 +76,10 @@ test('shared workflows pass expressions to shell and script steps only through e
       assert.ok(!/^\s*(- )?run: .*\$\{\{/.test(line), `${name}: ${line.trim()}`);
     }
     const blockLines = runBlockLines(name);
-    assert.ok(blockLines.length > 0 || name === 'web-game.yml', `${name} has run blocks to scan`);
+    assert.ok(
+      blockLines.length > 0 || name.endsWith('/web-game.yml'),
+      `${name} has run blocks to scan`,
+    );
     for (const line of blockLines) {
       assert.ok(!line.includes('${{'), `${name}: ${line.trim()}`);
     }
@@ -186,4 +203,91 @@ test('pages.yml falls back to the metadata number as a lookup key only, verified
   ]) {
     assert.ok(verification.includes(check), check);
   }
+});
+
+// Everything from the jobs key to the end of the file.
+function jobsSection(name) {
+  const text = read(name);
+  const start = text.indexOf('\njobs:\n');
+  assert.ok(start !== -1, `${name} has a top-level jobs key`);
+  return text.slice(start + 1);
+}
+
+test('the Gitea web-game.yml runs exactly the GitHub jobs, on main pushes and pull requests', () => {
+  // Gitea ignores .github/workflows once .gitea/workflows exists, so a job edited in one copy only
+  // would silently run differently on the two forges.
+  assert.equal(jobsSection('.gitea/workflows/web-game.yml'), jobsSection('web-game.yml'));
+  const giteaLines = lines('.gitea/workflows/web-game.yml');
+  assert.equal(giteaLines[0], 'name: Web game');
+  for (const expected of [
+    'on:',
+    '  push:',
+    '    branches: [main]',
+    '  pull_request:',
+    'permissions:',
+    '  contents: read',
+  ]) {
+    assert.ok(giteaLines.includes(expected), expected);
+  }
+});
+
+test('Gitea never runs the GitHub Pages workflows', () => {
+  const giteaNames = workflowsIn('.gitea/workflows');
+  for (const name of ['pages-build.yml', 'pages.yml']) {
+    assert.ok(!giteaNames.includes(`.gitea/workflows/${name}`), name);
+  }
+  for (const name of giteaNames) {
+    assert.ok(!read(name).includes('workflow_run:'), name);
+  }
+});
+
+test('github-sync.yml fast-forwards GitHub main once a day and never forces or mirrors', () => {
+  const name = '.gitea/workflows/github-sync.yml';
+  const text = read(name);
+  const syncLines = lines(name);
+  assert.equal(syncLines[0], 'name: GitHub sync');
+  for (const expected of [
+    '  schedule:',
+    "    - cron: '23 9 * * *'",
+    '  workflow_dispatch:',
+    '  contents: read',
+  ]) {
+    assert.ok(syncLines.includes(expected), expected);
+  }
+  assert.ok(
+    !text.includes('  push:') && !text.includes('pull_request'),
+    'never runs on pushes or pull requests',
+  );
+  const pushes = syncLines.filter((line) => line.includes('git push'));
+  assert.deepEqual(
+    pushes.map((line) => line.trim()),
+    ['if ! git push "https://github.com/$SYNC_REPOSITORY.git" "$GITHUB_SHA:refs/heads/main"; then'],
+  );
+  for (const forbidden of [
+    '--force',
+    '--mirror',
+    '--prune',
+    '--delete',
+    '--all',
+    '+refs',
+    'gh-pages:',
+  ]) {
+    assert.ok(!text.includes(forbidden), forbidden);
+  }
+  assert.ok(text.includes('SYNC_TOKEN: ${{ secrets.SYNC_GITHUB_TOKEN }}'));
+  assert.ok(text.includes('SYNC_REPOSITORY: ${{ vars.SYNC_GITHUB_REPOSITORY }}'));
+  // An unconfigured repository ends green with a notice, and only main is ever pushed.
+  const notConfigured = text.indexOf('if [ -z "$SYNC_TOKEN" ]; then');
+  const mainOnly = text.indexOf('if [ "$REFERENCE" != refs/heads/main ]; then');
+  assert.ok(notConfigured !== -1 && mainOnly > notConfigured);
+  assert.equal(text.split("if: steps.configuration.outputs.configured == 'true'").length - 1, 2);
+  assert.ok(!text.includes('persist-credentials: true'));
+});
+
+test('pages.yml stores and deploys only when the assembly produced a site', () => {
+  const text = read('pages.yml');
+  assert.ok(text.includes('      published: ${{ steps.assemble.outputs.published }}'));
+  assert.equal(text.split("        if: steps.assemble.outputs.published == 'true'").length - 1, 2);
+  const deploy = text.slice(text.indexOf('\n  deploy:\n'));
+  assert.ok(deploy.includes("    if: needs.assemble.outputs.published == 'true'"));
 });

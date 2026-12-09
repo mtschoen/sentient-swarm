@@ -36,6 +36,14 @@ if [ -d incoming/site-production ]; then
   # Git checkout and downloaded artifacts can give different contents identical metadata.
   rsync -a --checksum --delete --exclude='pr-preview' --exclude='branch-preview' incoming/site-production/ site/
 elif [ ! -f site/index.html ]; then
+  # A cleanup run (a preview removal) before anything was ever published has nothing to remove
+  # or publish: report it and tell the later steps to stop. Anything else expected a site.
+  if [ "${REMOVE_PREVIEW:-}" = true ]; then
+    echo "::notice::Nothing to publish: no site has been published yet, so there is no preview to remove."
+    rm -rf site
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "published=false" >> "$GITHUB_OUTPUT"; fi
+    exit 0
+  fi
   echo "No production build arrived and no published site exists to retain." >&2
   exit 1
 fi
@@ -68,3 +76,4 @@ if [ "$(du -sk site | cut -f1)" -gt "$maximum_site_kilobytes" ]; then
   exit 1
 fi
 touch site/.nojekyll
+if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi

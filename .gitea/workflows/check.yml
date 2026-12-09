@@ -1,0 +1,39 @@
+name: Check
+# Repository-specific checks. Install, tests, coverage and build run in the shared web-game.yml.
+# The Gitea copy of .github/workflows/check.yml: a .gitea/workflows directory replaces
+# .github/workflows entirely on Gitea, so the jobs below stay identical to the GitHub copy
+# (tests/workflows.test.js fails otherwise); only the push trigger is limited to main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Untrusted pull request code runs here with a read-only token and no persisted credentials.
+permissions:
+  contents: read
+
+jobs:
+  gpu-software:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Not a required status check (the repository has no branch protection), but it has failed the
+    # run on error since its first green hosted run (2026-11-08). A "no adapter" outcome makes
+    # check:gpu exit 2, so it shows as a failed step, never a pass.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+      - run: npx playwright install --with-deps chromium
+      - name: GPU page checks on the software adapter
+        env:
+          WEBGPU_ADAPTER: fallback
+        run: npm run check:gpu

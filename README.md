@@ -2,7 +2,7 @@
 
 A browser WebGPU shooter (the code, packages and repository are named murmuration) that simulates hundreds of thousands of flocking enemies of five species entirely on the GPU, rendered as neon spaceship silhouettes (one shape per species, nose along the heading) over a reactive warp grid with trails and bloom. Run it with `npm install` then `npm run dev` (serves on http://127.0.0.1:5174).
 
-Play it at https://mtschoen.com/games/sentient-swarm/ or https://mtschoen.github.io/sentient-swarm/ (GitHub Pages, built by `pages-build.yml` and published from main by `pages.yml`). Source: https://github.com/mtschoen/sentient-swarm.
+Play it at https://mtschoen.com/games/sentient-swarm/ or https://mtschoen.github.io/sentient-swarm/ (GitHub Pages, built by `pages-build.yml` and published from main by `pages.yml`). Source: https://github.com/mtschoen/sentient-swarm, a copy whose main is refreshed once a day from the owner's own forge, where pull requests are merged (`docs/web-game-pipeline.md`).
 
 ## Commands
 
@@ -14,6 +14,8 @@ Play it at https://mtschoen.com/games/sentient-swarm/ or https://mtschoen.github
 - `npm run check:gpu`: the small GPU page checks in sequence (probe, grid, player, simulation, projectiles, bloom); needs a WebGPU adapter (`WEBGPU_ADAPTER=fallback` forces the software one).
 
 ## CI
+
+GitHub runs `.github/workflows/`; the owner's Gitea runs `.gitea/workflows/`, whose `web-game.yml` and `check.yml` carry the same jobs on pushes to main and pull requests, plus `github-sync.yml`, the daily push of main to GitHub.
 
 - `web-game.yml` runs on every push and pull request: `npm test`, `npm run coverage`, `npm run build`, the Pages pipeline tests and the template drift check. It is shared with the other web game repositories (`docs/web-game-pipeline.md`).
 - `check.yml` runs on every push and pull request: a blocking (never continue-on-error) job that runs `npm run check:gpu` on the software adapter (a missing adapter shows as a failed step, never a pass).

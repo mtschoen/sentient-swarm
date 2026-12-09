@@ -37,11 +37,20 @@ class PagesAssemblyTests(unittest.TestCase):
         self.write("stored-site/pr-preview/pr-4/index.html", "keep PR4")
         self.write("stored-site/branch-preview/keep-123/index.html", "keep branch")
 
+    def step_outputs(self):
+        path = self.root / "step-output"
+        return path.read_text().splitlines() if path.exists() else []
+
     def assemble(self, preview="", remove=False):
         return subprocess.run(
             ["bash", str(SCRIPT)],
             cwd=self.root,
-            env={**os.environ, "PREVIEW_PATH": preview, "REMOVE_PREVIEW": str(remove).lower()},
+            env={
+                **os.environ,
+                "PREVIEW_PATH": preview,
+                "REMOVE_PREVIEW": str(remove).lower(),
+                "GITHUB_OUTPUT": str(self.root / "step-output"),
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -55,6 +64,7 @@ class PagesAssemblyTests(unittest.TestCase):
         )
         self.assertTrue((self.root / "site/assets/current.js").is_file())
         self.assertTrue((self.root / "site/.nojekyll").is_file())
+        self.assertEqual(self.step_outputs(), ["published=true"])
         self.assertFalse((self.root / "site/assets/obsolete.js").exists())
         self.assertFalse((self.root / "site/.git").exists())
 
@@ -140,6 +150,16 @@ class PagesAssemblyTests(unittest.TestCase):
         shutil.rmtree(self.root / "incoming/site-production")
         self.write("incoming/site-preview/index.html", "preview content")
         self.assertNotEqual(self.assemble("pr-preview/pr-7").returncode, 0)
+        self.assertEqual(self.step_outputs(), [])
+
+    def test_removal_before_anything_was_published_is_a_successful_no_op(self):
+        # A pull request closed before the first production publish: nothing to remove or deploy.
+        shutil.rmtree(self.root / "incoming/site-production")
+        result = self.assemble("pr-preview/pr-2", remove=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Nothing to publish", result.stdout)
+        self.assertFalse((self.root / "site").exists())
+        self.assertEqual(self.step_outputs(), ["published=false"])
 
     @unittest.skipIf(os.name == "nt", "symbolic links need privileges on Windows")
     def test_symbolic_link_in_artifact_is_refused(self):
@@ -154,7 +174,13 @@ class PagesAssemblyTests(unittest.TestCase):
         return subprocess.run(
             ["bash", str(SCRIPT)],
             cwd=self.root,
-            env={**os.environ, "PREVIEW_PATH": "", "REMOVE_PREVIEW": "false", **extra},
+            env={
+                **os.environ,
+                "PREVIEW_PATH": "",
+                "REMOVE_PREVIEW": "false",
+                "GITHUB_OUTPUT": str(self.root / "step-output"),
+                **extra,
+            },
             capture_output=True,
             text=True,
             check=False,

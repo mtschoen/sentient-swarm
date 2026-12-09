@@ -1,5 +1,5 @@
 // Fixed-spelling checks over this repository's own workflows. The shared web game pipeline
-// workflows are checked by .github/tests/workflows.test.mjs. No YAML parser is available and none
+// workflows are checked by .github/tests/workflows.node-test.mjs. No YAML parser is available and none
 // may be added (no new dependency), so these tests read lines and substrings, never parse YAML.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,4 +53,17 @@ test('every apt-get install refreshes the package index first on the same line',
     }
   }
   assert.ok(count > 0);
+});
+
+test('the Gitea check.yml runs exactly the GitHub jobs, and Gitea never gets the GPU runner suite', () => {
+  // Gitea ignores .github/workflows once .gitea/workflows exists, so the copies must not diverge.
+  const giteaDirectory = join(workflowDirectory, '..', '..', '.gitea', 'workflows');
+  const jobs = (path) => {
+    const text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    return text.slice(text.indexOf('\njobs:\n'));
+  };
+  const giteaJobs = jobs(join(giteaDirectory, 'check.yml'));
+  assert.ok(giteaJobs.startsWith('\njobs:\n  gpu-software:'));
+  assert.equal(giteaJobs, jobs(join(workflowDirectory, 'check.yml')));
+  assert.ok(!readdirSync(giteaDirectory).includes('browser.yml'));
 });
