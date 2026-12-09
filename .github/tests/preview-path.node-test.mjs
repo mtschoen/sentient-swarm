@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { pullRequestPreviewPath, branchPreviewPath } = require('../.github/scripts/preview-path.cjs');
+const { pullRequestPreviewPath, branchPreviewPath } = require('../scripts/preview-path.cjs');
 
 test('pull request previews live under pr-preview and reject bad numbers', () => {
   assert.equal(pullRequestPreviewPath(12), 'pr-preview/pr-12');

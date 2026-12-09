@@ -1,0 +1,20 @@
+{
+  "canonicalRepository": "mtschoen/sentient-swarm",
+  "canonicalReference": "main",
+  "files": [
+    ".github/web-game-template.json",
+    ".github/workflows/web-game.yml",
+    ".github/workflows/pages-build.yml",
+    ".github/workflows/pages.yml",
+    ".github/scripts/assemble-pages.sh",
+    ".github/scripts/preview-path.cjs",
+    ".github/scripts/web-game-config.mjs",
+    ".github/scripts/web-game-template.mjs",
+    ".github/tests/workflows.node-test.mjs",
+    ".github/tests/preview-path.node-test.mjs",
+    ".github/tests/web-game-config.node-test.mjs",
+    ".github/tests/web-game-template.node-test.mjs",
+    ".github/tests/pages_assembly_test.py",
+    "docs/web-game-pipeline.md"
+  ]
+}

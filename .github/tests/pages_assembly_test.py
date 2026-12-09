@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/assemble-pages.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/assemble-pages.sh"
 FIXED_TIMESTAMP = 1577836800
 
 
