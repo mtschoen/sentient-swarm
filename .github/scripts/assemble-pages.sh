@@ -12,6 +12,13 @@ fi
 # under 1 MB, so both leave generous room. Overridable through the environment.
 maximum_artifact_kilobytes="${PAGES_MAXIMUM_ARTIFACT_KILOBYTES:-131072}"
 maximum_site_kilobytes="${PAGES_MAXIMUM_SITE_KILOBYTES:-524288}"
+# A non-numeric value would make the -gt tests below error out inside if and silently disable the cap.
+for value in "$maximum_artifact_kilobytes" "$maximum_site_kilobytes"; do
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
+    echo "Size cap must be a whole number of kilobytes, got: $value" >&2
+    exit 1
+  fi
+done
 for artifact in incoming/site-production incoming/site-preview; do
   if [ -d "$artifact" ] && [ "$(du -sk "$artifact" | cut -f1)" -gt "$maximum_artifact_kilobytes" ]; then
     echo "$artifact exceeds ${maximum_artifact_kilobytes} KB." >&2
@@ -44,10 +51,13 @@ fi
 # Previews of pull requests that were closed without a pull_request run (for example while
 # conflicted) are pruned on production publishes. The workflow derives these from stored
 # directory names; the pattern still guards the removal.
+# Globbing is off so a hostile-looking name can never expand to other paths.
+set -f
 for pruned in ${PRUNE_PREVIEW_PATHS:-}; do
   [[ "$pruned" =~ ^pr-preview/pr-[0-9]+$ ]]
   rm -rf -- "site/$pruned"
 done
+set +f
 # A preview can never replace the root index or production revision marker.
 if [ -d incoming/site-production ]; then
   cmp incoming/site-production/index.html site/index.html

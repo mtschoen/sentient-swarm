@@ -186,6 +186,17 @@ class PagesAssemblyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Assembled site exceeds", result.stderr)
 
+    def test_non_numeric_size_cap_fails_loudly(self):
+        for name in ("PAGES_MAXIMUM_ARTIFACT_KILOBYTES", "PAGES_MAXIMUM_SITE_KILOBYTES"):
+            result = self.assemble_with_environment(**{name: "lots"})
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn("whole number", result.stderr)
+
+    def test_prune_glob_characters_are_not_expanded(self):
+        self.stored_site()
+        result = self.assemble_with_environment(PRUNE_PREVIEW_PATHS="pr-preview/*")
+        self.assertNotEqual(result.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
