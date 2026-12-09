@@ -162,6 +162,23 @@ jobs:
                   candidate.head.sha === run.head_sha &&
                   candidate.head.repo?.full_name === fullName);
               }
+              if (candidates.length === 0 && Number.isSafeInteger(metadata.number) && metadata.number > 0) {
+                // GitHub documents that a commit absent from the default branch lists only OPEN pull
+                // requests, and pull_requests is empty for a closed one, so a closed pull request
+                // would never be found. The metadata number is untrusted: it is only a lookup key,
+                // accepted when the API's own record of that pull request matches this run exactly.
+                try {
+                  const { data: named } = await github.rest.pulls.get({ ...repository, pull_number: metadata.number });
+                  if (named.head.sha === run.head_sha &&
+                      named.head.ref === run.head_branch &&
+                      named.base.ref === 'main' &&
+                      named.head.repo?.full_name === fullName) {
+                    candidates = [named];
+                  }
+                } catch (error) {
+                  if (error.status !== 404) throw error;
+                }
+              }
               if (candidates.length !== 1) {
                 return skip(`${candidates.length} pull requests to main match this run.`);
               }
